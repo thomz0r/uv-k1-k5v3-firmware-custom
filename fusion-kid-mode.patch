@@ -1,0 +1,831 @@
+diff --git a/App/app/app.c b/App/app/app.c
+index b27777e..2acf766 100644
+--- a/App/app/app.c
++++ b/App/app/app.c
+@@ -379,6 +379,10 @@ void APP_ModalScreenSaverExit(void)
+ 
+ static void CheckForIncoming(void)
+ {
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++    if (gChildMode && !SETTINGS_IsChildChannel(gEeprom.ScreenChannel[gEeprom.TX_VFO]))
++        return;
++#endif
+     if (!g_SquelchLost)
+         return;          // squelch is closed
+ 
+@@ -1798,7 +1802,11 @@ void CheckKeys(void)
+ // --------------------- OTHER KEYS ----------------------------
+ 
+     // scan the hardware keys
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++    KEY_Code_t Key = gChildMode ? KEYBOARD_ChildChannelKey() : KEYBOARD_Poll();
++#else
+     KEY_Code_t Key = KEYBOARD_Poll();
++#endif
+ 
+     if (Key != KEY_INVALID) // any key pressed
+         boot_counter_10ms = 0;   // cancel boot screen/beeps if any key pressed
+@@ -2420,6 +2428,20 @@ static void TX1750_Off(void)
+ 
+ static void ProcessKey(KEY_Code_t Key, bool bKeyPressed, bool bKeyHeld)
+ {
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++    if (gChildMode)
++    {
++        const uint16_t channel = gEeprom.ScreenChannel[gEeprom.TX_VFO];
++        if (!SETTINGS_IsChildChannel(channel) && (Key != KEY_PTT || bKeyPressed))
++            return;
++
++        if (Key != KEY_PTT &&
++            ((Key != KEY_UP && Key != KEY_DOWN) || !bKeyPressed || bKeyHeld ||
++             gPttIsPressed || gCurrentFunction == FUNCTION_TRANSMIT ||
++             gScreenToDisplay != DISPLAY_MAIN))
++            return;
++    }
++#endif
+ #ifdef ENABLE_FEAT_F4HWN_SLEEP
+     if (gSleepWakeKey != KEY_INVALID) {
+         if (Key == gSleepWakeKey && !bKeyPressed)
+@@ -2561,7 +2583,11 @@ static void ProcessKey(KEY_Code_t Key, bool bKeyPressed, bool bKeyHeld)
+ #endif
+     }
+ 
+-    bool lowBatPopup = gLowBattery && !gLowBatteryConfirmed &&  gScreenToDisplay == DISPLAY_MAIN;
++    bool lowBatPopup = gLowBattery && !gLowBatteryConfirmed && gScreenToDisplay == DISPLAY_MAIN;
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++    if (gChildMode && Key != KEY_PTT)
++        lowBatPopup = false;
++#endif
+ #ifdef ENABLE_FEAT_F4HWN_ACTION_PICKER
+     if (gActionPickerKey != 0 &&
+         (gEeprom.KEY_LOCK || lowBatPopup || gScreenToDisplay != DISPLAY_MAIN))
+diff --git a/App/app/app.h b/App/app/app.h
+index 21245d3..ceb8fb3 100644
+--- a/App/app/app.h
++++ b/App/app/app.h
+@@ -43,4 +43,8 @@ VFO_Info_t *const *APP_GetFullWatchBackgroundVfos(uint8_t *count);
+ uint8_t APP_GetFullWatchScrollPhase(void);
+ #endif
+ 
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++extern bool gChildMode;
++#endif
++
+ #endif
+diff --git a/App/app/main.c b/App/app/main.c
+index 4d43ef6..7eb7aa5 100644
+--- a/App/app/main.c
++++ b/App/app/main.c
+@@ -1037,7 +1037,12 @@ static void MAIN_Key_UP_DOWN(bool bKeyPressed, bool bKeyHeld, int8_t Direction)
+                 return;
+             }
+ 
+-            Next = RADIO_FindNextChannel(Channel + Direction, Direction, false, 0);
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++            if (gChildMode)
++                Next = RADIO_FindNextChildChannel(Channel + Direction, Direction);
++            else
++#endif
++                Next = RADIO_FindNextChannel(Channel + Direction, Direction, false, 0);
+             if (Next == 0xFFFF)
+                 return;
+             if (Channel == Next && gEeprom.ScreenChannel[gEeprom.TX_VFO] == Next)
+@@ -1060,7 +1065,10 @@ static void MAIN_Key_UP_DOWN(bool bKeyPressed, bool bKeyHeld, int8_t Direction)
+         }
+ #endif
+ 
+-        gRequestSaveVFO   = true;
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++        if (!gChildMode)
++#endif
++            gRequestSaveVFO = true;
+         gVfoConfigureMode = VFO_CONFIGURE_RELOAD;
+         return;
+     }
+diff --git a/App/app/menu.c b/App/app/menu.c
+index 75819c0..356d11b 100644
+--- a/App/app/menu.c
++++ b/App/app/menu.c
+@@ -347,6 +347,11 @@ int MENU_GetLimits(uint8_t menu_id, int32_t *pMin, int32_t *pMax)
+             break;
+ 
+ #ifdef ENABLE_FEAT_F4HWN_MULTIBOOT
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++        case MENU_BOOT_MODE:
++            *pMax = 1;
++            break;
++#endif
+         case MENU_SET_CFG:
+             //*pMin = 0;
+             *pMax = MB_BANK_COUNT - 1;
+@@ -1050,6 +1055,15 @@ void MENU_ShowCurrentSetting(void)
+             break;
+ 
+ #ifdef ENABLE_FEAT_F4HWN_MULTIBOOT
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++        case MENU_CHILD_CHANNELS:
++            if (!gIsInSubMenu)
++                gSubMenuSelection = RADIO_FindNextChannel(MR_CHANNEL_FIRST, 1, false, 0);
++            break;
++        case MENU_BOOT_MODE:
++            gSubMenuSelection = MB_IsExpertBootDefault();
++            break;
++#endif
+         case MENU_SET_CFG:
+             gSubMenuSelection = MB_GetActiveBank();
+             break;
+@@ -1936,6 +1950,9 @@ static void MENU_Key_MENU(const bool bKeyPressed, const bool bKeyHeld)
+             m == MENU_MEM_CH ||
+             m == MENU_DEL_CH ||
+ #ifdef ENABLE_FEAT_F4HWN_MULTIBOOT
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++            m == MENU_BOOT_MODE ||
++#endif
+             m == MENU_SET_CFG ||
+ #endif
+             m == MENU_MEM_NAME)
+@@ -1967,6 +1984,22 @@ static void MENU_Key_MENU(const bool bKeyPressed, const bool bKeyHeld)
+                         #endif
+                     }
+ #ifdef ENABLE_FEAT_F4HWN_MULTIBOOT
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++                    else if (m == MENU_BOOT_MODE)
++                    {
++                        const uint8_t err = MB_SetExpertBootDefault(gSubMenuSelection != 0);
++                        gAskForConfirmation = 0;
++                        if (err == MB_OK)
++                        {
++                            gFlagAcceptSetting = false;
++                            gIsInSubMenu = false;
++                        }
++                        else
++                            UI_MultibootShowConfigError(err);
++                        gRequestDisplayScreen = DISPLAY_MENU;
++                        return;
++                    }
++#endif
+                     else if (m == MENU_SET_CFG)
+                     {
+                         /* Persist the chosen config bank before applying it. With
+@@ -2261,6 +2294,31 @@ static void MENU_Key_UP_DOWN(bool bKeyPressed, bool bKeyHeld, int8_t Direction)
+ 
+ void MENU_ProcessKeys(KEY_Code_t Key, bool bKeyPressed, bool bKeyHeld)
+ {
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++    if (gIsInSubMenu && UI_MENU_GetCurrentMenuId() == MENU_CHILD_CHANNELS &&
++        Key != KEY_EXIT && Key != KEY_PTT)
++    {
++        if (!bKeyPressed)
++            return;
++        gMenuCountdown = menu_timeout_500ms;
++        const uint16_t channel = gSubMenuSelection;
++        if (!IS_MR_CHANNEL(channel))
++            return;
++
++        if (Key == KEY_UP || Key == KEY_DOWN)
++        {
++            const int8_t direction = Key == KEY_UP ? 1 : -1;
++            gSubMenuSelection = RADIO_FindNextChannel(channel + direction, direction, false, 0);
++        }
++        else if (Key == KEY_MENU && !bKeyHeld)
++        {
++            if (!SETTINGS_SetChildChannel(channel, !SETTINGS_IsChildChannel(channel)))
++                gBeepToPlay = BEEP_500HZ_60MS_DOUBLE_BEEP_OPTIONAL;
++        }
++        gRequestDisplayScreen = DISPLAY_MENU;
++        return;
++    }
++#endif
+     switch (Key)
+     {
+         case KEY_0...KEY_9:
+diff --git a/App/driver/keyboard.c b/App/driver/keyboard.c
+index df02f24..ca48752 100644
+--- a/App/driver/keyboard.c
++++ b/App/driver/keyboard.c
+@@ -222,6 +222,60 @@ static const KEY_Code_t keyboard[5][4] = {
+     }
+ };
+ 
++static bool keyboard_read_column(unsigned int column, uint32_t *rows)
++{
++    GPIO_SetOutputPin(PIN_COLS);
++    if (column > 0)
++        GPIO_ResetOutputPin(PIN_COL(column - 1));
++
++    uint32_t previous = 0;
++    unsigned int matches = 0;
++    for (unsigned int sample = 0; sample < 8; ++sample)
++    {
++        SYSTICK_DelayUs(10);
++        const uint32_t current = read_rows();
++        matches = current == previous ? matches + 1u : 0u;
++        previous = current;
++        if (matches >= 2)
++        {
++            *rows = current;
++            return true;
++        }
++    }
++    return false;
++}
++
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++bool KEYBOARD_ExpertBootChord(void)
++{
++    uint32_t rows;
++    const bool chord = keyboard_read_column(0, &rows) &&
++                       (rows & (PIN_MASK_ROW(0) | PIN_MASK_ROW(1))) == PIN_MASK_ROW(1);
++    GPIO_SetOutputPin(PIN_COLS);
++    return chord;
++}
++
++KEY_Code_t KEYBOARD_ChildChannelKey(void)
++{
++    uint32_t sideRows, upRows, downRows;
++    KEY_Code_t key = KEY_INVALID;
++
++    // Side 1 and both arrows share row 0. Side 2 uses row 1.
++    if (keyboard_read_column(0, &sideRows) &&
++        (sideRows & (PIN_MASK_ROW(0) | PIN_MASK_ROW(1))) == PIN_MASK_ROW(0) &&
++        keyboard_read_column(2, &upRows) &&
++        keyboard_read_column(3, &downRows))
++    {
++        const bool up = !(upRows & PIN_MASK_ROW(0));
++        const bool down = !(downRows & PIN_MASK_ROW(0));
++        if (up != down)
++            key = up ? KEY_UP : KEY_DOWN;
++    }
++    GPIO_SetOutputPin(PIN_COLS);
++    return key;
++}
++#endif
++
+ KEY_Code_t KEYBOARD_Poll(void)
+ {
+ #ifdef ENABLE_FEAT_F4HWN_K5VIEWER
+@@ -249,53 +303,8 @@ KEY_Code_t KEYBOARD_Poll(void)
+     for (unsigned int j = 0; j < 5; j++)
+     {
+         uint32_t reg;
+-        uint32_t match_count = 0;  // Count consecutive matching reads
+-
+-        // Set all columns high first
+-        GPIO_SetOutputPin(PIN_COLS);
+-
+-        // Clear the specific column we are selecting
+-        if (j > 0)
+-        {
+-            GPIO_ResetOutputPin(PIN_COL(j - 1));
+-        }
+-
+-        // Debounce: Read rows multiple times and look for stable reads
+-        // CRITICAL FIX #1: Proper debounce logic (replaces confusing i *= syntax)
+-        // CRITICAL FIX #2: Increased delay from 1µs to 10µs for real keyboard bounce capture
+-        // CRITICAL FIX #3: Clear match_count if reads differ (noise detection)
+-        reg = 0;
+-        for (unsigned int k = 0; k < 8; k++)
+-        {
+-            SYSTICK_DelayUs(10);  // FIX #2: Increased from 1µs to 10µs
+-            uint32_t reg2 = read_rows();
+-            
+-            // FIX #3: Clear match counter if values don't match
+-            if (reg2 != reg)
+-            {
+-                match_count = 0;
+-                reg = reg2;
+-            }
+-            else
+-            {
+-                match_count++;
+-            }
+-            
+-            // Success: We have 3 consecutive matching reads = stable signal
+-            if (match_count >= 2)
+-            {
+-                break;  // Debounce complete for this column
+-            }
+-        }
+-
+-        // FIX #1: Do NOT break on noise - continue scanning all columns
+-        // Only skip key detection if debounce failed, but GPIO state is cleaned
+-        if (match_count < 2)
+-        {
+-            // Debounce failed (too much noise), but continue to next column
+-            // This prevents GPIO from staying in invalid state and blocking other columns
++        if (!keyboard_read_column(j, &reg))
+             continue;
+-        }
+ 
+         // Debounce successful, check which row is pressed in this column
+         for (unsigned int i = 0; i < 4; i++)
+diff --git a/App/driver/keyboard.h b/App/driver/keyboard.h
+index 66f531e..5e5c9c7 100644
+--- a/App/driver/keyboard.h
++++ b/App/driver/keyboard.h
+@@ -88,6 +88,10 @@ void KEYBOARD_ResetProtocolParser(ParseState_t *state);
+ bool KEYBOARD_ProcessProtocolByte(ParseState_t *state, uint8_t b);
+ #endif
+ 
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++bool KEYBOARD_ExpertBootChord(void);
++KEY_Code_t KEYBOARD_ChildChannelKey(void);
++#endif
+ KEY_Code_t KEYBOARD_Poll(void);
+ KEY_Code_t KEYBOARD_GetKey(void);
+ 
+diff --git a/App/driver/mb_flash.c b/App/driver/mb_flash.c
+index 88732b5..8006515 100644
+--- a/App/driver/mb_flash.c
++++ b/App/driver/mb_flash.c
+@@ -1055,6 +1055,18 @@ mb_mark_status_t MB_ReadActiveState(mb_state_t *state)
+     return mb_read_active_state(state, NULL);
+ }
+ 
++/* A distinct value leaves old one-shot requests disabled after upgrading. */
++#define MB_EXPERT_BOOT_DEFAULT 0xC3u
++
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++static bool mb_expert_boot_default(uint32_t state_base)
++{
++    uint8_t token;
++    mb_ext_read(state_base + sizeof(mb_state_t), &token, sizeof(token));
++    return !mb_spi_err && token == MB_EXPERT_BOOT_DEFAULT;
++}
++#endif
++
+ /* Commit a marker whose identity, firmware_slot and config_bank are set:
+  * fill the volatile fields (magic, generation, inverse bytes, state CRC), pick
+  * the inactive redundant sector, program it and read it back to confirm. The
+@@ -1063,7 +1075,7 @@ mb_mark_status_t MB_ReadActiveState(mb_state_t *state)
+ static uint8_t mb_commit_state(mb_state_t *st,
+                                mb_mark_status_t current_status,
+                                const mb_state_t *current,
+-                               uint32_t current_base)
++                               uint32_t current_base, bool expert_default)
+ {
+     st->magic       = MB_STATE_MAGIC;
+     st->generation  = (current_status == MB_MARK_VALID) ? current->generation + 1u : 0u;
+@@ -1082,6 +1094,17 @@ static uint8_t mb_commit_state(mb_state_t *st,
+     mb_spi_polled_mode();
+     if (!mb_ext_sector_erase(target_base))
+         return MB_ERR_SPI;
++    if (expert_default)
++    {
++        const uint8_t boot_mode = MB_EXPERT_BOOT_DEFAULT;
++        uint8_t verify;
++        const uint32_t offset = target_base + sizeof(*st);
++        if (!mb_ext_program(offset, &boot_mode, sizeof(boot_mode)))
++            return MB_ERR_SPI;
++        mb_ext_read(offset, &verify, sizeof(verify));
++        if (mb_spi_err || verify != boot_mode)
++            return MB_ERR_SPI;
++    }
+     if (!mb_ext_program(target_base, (const uint8_t *)st, sizeof(*st)))
+         return MB_ERR_SPI;
+ 
+@@ -1119,7 +1142,7 @@ uint8_t MB_SetActiveSlot(uint8_t slot)
+     st.image_crc32   = hdr.image_crc32;
+     st.firmware_slot = slot;
+     st.config_bank   = slot;
+-    return mb_commit_state(&st, current_status, &current, current_base);
++    return mb_commit_state(&st, current_status, &current, current_base, false);
+ }
+ 
+ uint8_t MB_SetActiveBank(uint8_t bank)
+@@ -1145,9 +1168,44 @@ uint8_t MB_SetActiveBank(uint8_t bank)
+     st.image_crc32   = current.image_crc32;
+     st.firmware_slot = current.firmware_slot;
+     st.config_bank   = bank;
+-    return mb_commit_state(&st, current_status, &current, current_base);
++    bool expert_default = false;
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++    expert_default = mb_expert_boot_default(current_base);
++    if (mb_spi_err)
++        return MB_ERR_SPI;
++#endif
++    return mb_commit_state(&st, current_status, &current, current_base, expert_default);
++}
++
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++bool MB_IsExpertBootDefault(void)
++{
++    uint32_t base;
++    return mb_read_active_state(NULL, &base) == MB_MARK_VALID &&
++           mb_expert_boot_default(base);
+ }
+ 
++uint8_t MB_SetExpertBootDefault(bool expert)
++{
++    mb_state_t state;
++    uint32_t base;
++    const mb_mark_status_t status = mb_read_active_state(&state, &base);
++    if (status == MB_MARK_IO)
++        return MB_ERR_SPI;
++    if (status != MB_MARK_VALID)
++        return MB_ERR_MAGIC;
++
++    const bool current = mb_expert_boot_default(base);
++    if (mb_spi_err)
++        return MB_ERR_SPI;
++    if (current == expert)
++        return MB_OK;
++
++    mb_state_t next = state;
++    return mb_commit_state(&next, MB_MARK_VALID, &state, base, expert);
++}
++#endif
++
+ uint8_t MB_BankErase(uint8_t bank)
+ {
+     /* Bank 0 (the base config) is not resettable from the host: reset it by
+diff --git a/App/driver/mb_flash.h b/App/driver/mb_flash.h
+index 1a17a01..9e58f43 100644
+--- a/App/driver/mb_flash.h
++++ b/App/driver/mb_flash.h
+@@ -247,6 +247,10 @@ uint8_t MB_SetActiveSlot(uint8_t slot);
+  * marker - what every normal boot leaves behind - else MB_ERR_SPI / MB_ERR_MAGIC.
+  * The caller either resets the MCU or remaps the bank and reloads every setting. */
+ uint8_t MB_SetActiveBank(uint8_t bank);
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++bool MB_IsExpertBootDefault(void);
++uint8_t MB_SetExpertBootDefault(bool expert);
++#endif
+ 
+ /* Erase a whole config bank (host "Reset config" for a user slot):
+  * the next boot using that bank reads 0xFF and re-seeds factory defaults. Bank 0
+diff --git a/App/main.c b/App/main.c
+index 739ee03..e8ed33d 100644
+--- a/App/main.c
++++ b/App/main.c
+@@ -74,6 +74,7 @@
+ #include "ui/lock.h"
+ #include "ui/welcome.h"
+ #include "ui/menu.h"
++#include "ui/ui.h"
+ 
+ #include "external/printf/printf.h"
+ 
+@@ -86,6 +87,10 @@ void _putchar(__attribute__((unused)) char c)
+ 
+ }
+ 
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++bool gChildMode;
++#endif
++
+ void Main(void)
+ {
+ #ifdef ENABLE_FEAT_F4HWN_OVERLAY_INFO
+@@ -94,12 +99,27 @@ void Main(void)
+     SYSTICK_Init();
+     BOARD_Init();
+ 
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++    bool expertChord = KEYBOARD_ExpertBootChord() && !GPIO_IsPttPressed();
++    if (expertChord)
++    {
++        SYSTEM_DelayMs(20);
++        expertChord = KEYBOARD_ExpertBootChord() && !GPIO_IsPttPressed();
++    }
++#endif
++
+ #ifdef ENABLE_FEAT_F4HWN_MULTIBOOT
+     /* Resolve the active settings bank BEFORE any EEPROM/settings access
+      * below. This also adopts a normally-flashed firmware as slot 0 (discreet
+      * self-backup) when the running image isn't the slot the marker points to.
+      * Calibration stays shared regardless of the selected bank. */
+-    PY25Q16_SetBankBase(MB_BankBase(MB_BootResolveState()));
++    uint8_t bank = MB_BootResolveState();
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++    gChildMode = !MB_IsExpertBootDefault() && !expertChord;
++    MB_ApplyBankMapping(bank);
++#else
++    PY25Q16_SetBankBase(MB_BankBase(bank));
++#endif
+ #endif
+ #ifdef ENABLE_FEAT_F4HWN_FW_ASSETS
+     /* Fonts and menu texts come from the asset zone of the running slot.
+@@ -143,6 +163,31 @@ void Main(void)
+         gCB = gEeprom.CROSS_BAND_RX_TX;
+     #endif
+ 
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++    if (gChildMode)
++    {
++        gEeprom.DUAL_WATCH = gDW = DUAL_WATCH_OFF;
++        gEeprom.CROSS_BAND_RX_TX = gCB = CROSS_BAND_OFF;
++        gEeprom.VOX_SWITCH = false;
++        gEeprom.KEY_LOCK = false;
++        gEeprom.AUTO_KEYPAD_LOCK = 0;
++        gEeprom.SET_NAV = true;
++        gSetting_set_ptt_session = false;
++#ifdef ENABLE_FEAT_F4HWN_SLEEP
++        gSetting_set_off = 0;
++#endif
++#ifdef ENABLE_FEAT_F4HWN_LOGO_SAV
++        gSetting_set_sav = SET_SAV_OFF;
++#endif
++
++        const uint8_t vfo = gEeprom.TX_VFO;
++        gEeprom.ScreenChannel[vfo] = RADIO_FindNextChildChannel(
++            gEeprom.MrChannel[vfo], RADIO_CHANNEL_UP);
++        if (!IS_MR_CHANNEL(gEeprom.ScreenChannel[vfo]))
++            gEeprom.ScreenChannel[vfo] = gEeprom.FreqChannel[vfo];
++    }
++#endif
++
+     SETTINGS_LoadCalibration();
+ 
+     RADIO_ConfigureChannel(0, VFO_CONFIGURE_RELOAD);
+@@ -157,6 +202,27 @@ void Main(void)
+ 
+     BATTERY_GetReadings(false);
+ 
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++    if (gChildMode)
++    {
++        // Ignore PTT held across power-on.
++        while (GPIO_IsPttPressed())
++            SYSTEM_DelayMs(10);
++        boot_counter_10ms = 0;
++        if (!gChargingWithTypeC && gBatteryDisplayLevel == 0)
++        {
++            FUNCTION_Select(FUNCTION_POWER_SAVE);
++            gReducedService = true;
++        }
++        else
++            BACKLIGHT_TurnOn();
++        GUI_SelectNextDisplay(DISPLAY_MAIN);
++        gUpdateStatus = true;
++        gUpdateDisplay = true;
++        goto run_application;
++    }
++#endif
++
+     BOOT_Mode_t  BootMode = BOOT_GetMode();
+ 
+ #ifdef ENABLE_FEAT_F4HWN_OVERLAY_APPS
+@@ -379,6 +445,9 @@ void Main(void)
+     }
+ #endif
+ 
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++run_application:
++#endif
+     while (true) {
+         APP_Update();
+ 
+diff --git a/App/radio.c b/App/radio.c
+index 7e736eb..504d9d6 100644
+--- a/App/radio.c
++++ b/App/radio.c
+@@ -261,6 +261,20 @@ uint16_t RADIO_FindNextChannel(uint16_t Channel, int8_t Direction, bool bCheckSc
+     return 0xFFFF;
+ }
+ 
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++uint16_t RADIO_FindNextChildChannel(uint16_t channel, int8_t direction)
++{
++    for (uint16_t i = 0; i < MR_CHANNELS_MAX; ++i, channel += direction)
++    {
++        if (!IS_MR_CHANNEL(channel))
++            channel = direction > 0 ? MR_CHANNEL_FIRST : MR_CHANNEL_LAST;
++        if (SETTINGS_IsChildChannel(channel) && RADIO_CheckValidChannel(channel, false, 0))
++            return channel;
++    }
++    return 0xFFFF;
++}
++#endif
++
+ void RADIO_InitInfo(VFO_Info_t *pInfo, const uint16_t ChannelSave, const uint32_t Frequency)
+ {
+     memset(pInfo, 0, sizeof(*pInfo));
+diff --git a/App/radio.h b/App/radio.h
+index b5676c0..8bb1863 100644
+--- a/App/radio.h
++++ b/App/radio.h
+@@ -153,6 +153,9 @@ uint8_t  RADIO_GetAdjacentScanList(uint8_t scanList, int8_t direction);
+ void     RADIO_NextValidList(int8_t direction);
+ bool     RADIO_IsChannelInScanList(uint8_t channelScanList, uint8_t scanList);
+ bool     RADIO_CheckValidChannel(uint16_t channel, bool checkScanList, uint8_t scanList);
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++uint16_t RADIO_FindNextChildChannel(uint16_t channel, int8_t direction);
++#endif
+ uint16_t RADIO_FindNextChannel(uint16_t ChNum, int8_t Direction, bool bCheckScanList, uint8_t RadioNum);
+ void     RADIO_InitInfo(VFO_Info_t *pInfo, const uint16_t ChannelSave, const uint32_t Frequency);
+ void     RADIO_ConfigureChannel(const unsigned int VFO, const unsigned int configure);
+diff --git a/App/settings.c b/App/settings.c
+index 40ea3c6..37ddde5 100644
+--- a/App/settings.c
++++ b/App/settings.c
+@@ -29,12 +29,65 @@
+ #endif
+ #include "misc.h"
+ #include "settings.h"
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++#include "driver/mb_flash.h"
++#endif
+ #include "ui/menu.h"
+ 
+ #define SETTINGS_SCAN_MIX_ADDR 0x00A170u
+ 
+ EEPROM_Config_t gEeprom = { 0 };
+ 
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++/* Bank-local extension after the settings region exposed through the CPS. */
++#define CHILD_CHANNELS_ADDR 0x00A180u
++#define CHILD_CHANNELS_MAGIC 0x3144494Bu
++
++typedef struct {
++    uint32_t magic;
++    uint8_t channels[(MR_CHANNELS_MAX + 7u) / 8u];
++    uint32_t crc;
++} ChildChannels;
++
++static ChildChannels childChannels;
++
++static uint32_t SETTINGS_ChildChannelsCrc(const ChildChannels *list)
++{
++    return MB_Crc32Bytes((const uint8_t *)list, offsetof(ChildChannels, crc));
++}
++
++static void SETTINGS_LoadChildChannels(void)
++{
++    PY25Q16_ReadBuffer(CHILD_CHANNELS_ADDR, &childChannels, sizeof(childChannels));
++    if (childChannels.magic != CHILD_CHANNELS_MAGIC ||
++        childChannels.crc != SETTINGS_ChildChannelsCrc(&childChannels))
++        memset(&childChannels, 0, sizeof(childChannels));
++}
++
++bool SETTINGS_IsChildChannel(uint16_t channel)
++{
++    return IS_MR_CHANNEL(channel) &&
++           (childChannels.channels[channel / 8u] & (1u << (channel % 8u))) != 0;
++}
++
++bool SETTINGS_SetChildChannel(uint16_t channel, bool enabled)
++{
++    if (!IS_MR_CHANNEL(channel))
++        return false;
++    if (SETTINGS_IsChildChannel(channel) == enabled)
++        return true;
++
++    const uint8_t mask = 1u << (channel % 8u);
++    childChannels.channels[channel / 8u] ^= mask;
++    childChannels.magic = CHILD_CHANNELS_MAGIC;
++    childChannels.crc = SETTINGS_ChildChannelsCrc(&childChannels);
++    PY25Q16_WriteBuffer(CHILD_CHANNELS_ADDR, &childChannels, sizeof(childChannels), false);
++    SETTINGS_LoadChildChannels();
++    return childChannels.magic == CHILD_CHANNELS_MAGIC &&
++           SETTINGS_IsChildChannel(channel) == enabled;
++}
++#endif
++
+ // Load a DTMF code from EEPROM, falling back to default_val if invalid.
+ static void SETTINGS_LoadEepromDtmf(uint32_t addr, char *dest, size_t size, const char *default_val)
+ {
+@@ -60,6 +113,9 @@ void SETTINGS_InitEEPROM(void)
+ {
+     uint8_t Data[16] = {0};
+ 
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++    SETTINGS_LoadChildChannels();
++#endif
+     //
+     // Version check
+     // Read stored version from EEPROM and compare with VERSION_STRING_2
+diff --git a/App/settings.h b/App/settings.h
+index 6fada43..d15af0c 100644
+--- a/App/settings.h
++++ b/App/settings.h
+@@ -334,6 +334,10 @@ bool     SETTINGS_FetchChannelScanDisplayInfo(const uint16_t channel, ChannelSca
+ #if defined(ENABLE_FEAT_F4HWN_FULL_WATCH) || defined(ENABLE_FEAT_F4HWN_SCAN_FASTER)
+ void     SETTINGS_ApplyChannelScanDisplayInfo(VFO_Info_t *vfo, uint16_t channel, const ChannelScanDisplayInfo_t *info);
+ #endif
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++bool SETTINGS_IsChildChannel(uint16_t channel);
++bool SETTINGS_SetChildChannel(uint16_t channel, bool enabled);
++#endif
+ void     SETTINGS_FetchChannelName(char *s, const uint16_t channel);
+ void     SETTINGS_FactoryReset(bool bIsAll);
+ #ifdef ENABLE_FMRADIO
+diff --git a/App/ui/main.c b/App/ui/main.c
+index e07dd14..e91fad6 100644
+--- a/App/ui/main.c
++++ b/App/ui/main.c
+@@ -1464,6 +1464,32 @@ void UI_DisplayMain(void)
+     // clear the screen
+     UI_DisplayClear();
+ 
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++    if (gChildMode)
++    {
++        const uint16_t channel = gEeprom.ScreenChannel[gEeprom.TX_VFO];
++        if (IS_MR_CHANNEL(channel))
++        {
++            SETTINGS_FetchChannelName(String, channel);
++            if (!String[0])
++                sprintf(String, "CH %u", (unsigned int)channel + 1u);
++            UI_PrintString(String, 0, LCD_WIDTH - 1, 0, 8);
++            UI_FormatFrequency(gRxVfo->pRX->Frequency, String);
++            UI_PrintString(String, 0, LCD_WIDTH - 1, 2, 8);
++            if (gCurrentFunction == FUNCTION_TRANSMIT)
++                UI_PrintString("TX", 0, LCD_WIDTH - 1, 4, 8);
++            else if (gCurrentFunction == FUNCTION_RECEIVE)
++                UI_PrintString("RX", 0, LCD_WIDTH - 1, 4, 8);
++        }
++        else
++            UI_PrintString("No channels", 0, LCD_WIDTH - 1, 2, 8);
++        if (gLowBattery)
++            UI_PrintStringSmallNormal("Low battery", 0, LCD_WIDTH - 1, 6);
++        ST7565_BlitFullScreen();
++        return;
++    }
++#endif
++
+     if(gLowBattery && !gLowBatteryConfirmed) {
+         UI_LoadText(String, sizeof(String), UI_TEXT_LOW_BATTERY);
+         UI_DisplayPopup(String);
+diff --git a/App/ui/menu.c b/App/ui/menu.c
+index c46555e..b9ca976 100644
+--- a/App/ui/menu.c
++++ b/App/ui/menu.c
+@@ -479,6 +479,10 @@ static const uint8_t CatChannels[] = {
+     MENU_MEM_CH, MENU_DEL_CH, MENU_MEM_NAME,
+ #ifdef ENABLE_FEAT_F4HWN_MULTIBOOT
+     MENU_SET_CFG,
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++    MENU_BOOT_MODE,
++    MENU_CHILD_CHANNELS,
++#endif
+ #endif
+ };
+ static const uint8_t CatScan[]    = {
+@@ -1580,6 +1584,26 @@ void UI_DisplayMenu(void)
+             goto copy_menu_choice;
+ 
+ #ifdef ENABLE_FEAT_F4HWN_MULTIBOOT
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++        case MENU_CHILD_CHANNELS:
++            if (!IS_MR_CHANNEL(gSubMenuSelection))
++                strcpy(String, "No channels");
++            else
++            {
++                const uint16_t channel = gSubMenuSelection;
++                sprintf(String, "CH %u", (unsigned int)channel + 1u);
++                UI_PrintString(String, menu_item_x1, menu_item_x2, 0, 8);
++                SETTINGS_FetchChannelName(String, channel);
++                UI_PrintString(String[0] ? String : "--", menu_item_x1, menu_item_x2, 2, 8);
++                UI_PrintString(SETTINGS_IsChildChannel(channel) ? "ON" : "OFF",
++                               menu_item_x1, menu_item_x2, 4, 8);
++                already_printed = true;
++            }
++            break;
++        case MENU_BOOT_MODE:
++            strcpy(String, gSubMenuSelection != 0 ? "Expert" : "Kid");
++            break;
++#endif
+         case MENU_SET_CFG:
+             strcpy(String, "CFG M");         /* bank 0 = base config, like SysInfo */
+             if (gSubMenuSelection != 0)
+@@ -1872,6 +1896,9 @@ void UI_DisplayMenu(void)
+          m == MENU_MEM_CH   ||
+          m == MENU_MEM_NAME ||
+ #ifdef ENABLE_FEAT_F4HWN_MULTIBOOT
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++         m == MENU_BOOT_MODE ||
++#endif
+          m == MENU_SET_CFG  ||
+ #endif
+          m == MENU_DEL_CH) && gAskForConfirmation)
+diff --git a/App/ui/menu.h b/App/ui/menu.h
+index 936e0e3..42084d9 100644
+--- a/App/ui/menu.h
++++ b/App/ui/menu.h
+@@ -151,6 +151,10 @@ enum
+     MENU_SET_NAV,
+     #ifdef ENABLE_FEAT_F4HWN_MULTIBOOT
+         MENU_SET_CFG,
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++        MENU_BOOT_MODE,
++        MENU_CHILD_CHANNELS,
++#endif
+     #endif
+     #ifdef ENABLE_FEAT_F4HWN_AUDIO
+         MENU_SET_AUD,
+diff --git a/App/ui/menu_list.def b/App/ui/menu_list.def
+index 078161d..f86f271 100644
+--- a/App/ui/menu_list.def
++++ b/App/ui/menu_list.def
+@@ -144,6 +144,10 @@
+ #endif
+ #ifdef ENABLE_FEAT_F4HWN_MULTIBOOT
+     MENU_ITEM("SetCfg",      MENU_SET_CFG       ) // load another settings bank
++#ifdef ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG
++    MENU_ITEM("BOOT",       MENU_BOOT_MODE   )
++    MENU_ITEM("KidCh",       MENU_CHILD_CHANNELS)
++#endif
+ #endif
+ #ifdef ENABLE_FEAT_F4HWN_SET_FNT
+     MENU_ITEM("SetFnt",      MENU_SET_FNT       )
